@@ -1,13 +1,14 @@
 {
   "project_info": {
-    "project_number": "904015292104",
-    "project_id": "tarea-3-1-firebase-rtdatabase",
-    "storage_bucket": "tarea-3-1-firebase-rtdatabase.firebasestorage.app"
+    "project_number": "22114201078",
+    "firebase_url": "https://tarea-3-2-firebase-default-rtdb.firebaseio.com",
+    "project_id": "tarea-3-2-firebase",
+    "storage_bucket": "tarea-3-2-firebase.firebasestorage.app"
   },
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:904015292104:android:bcd5ef6fb929cc3f9767fd",
+        "mobilesdk_app_id": "1:22114201078:android:5667d30a1e9fc18138ebd7",
         "android_client_info": {
           "package_name": "com.example.tarea31_firebase"
         }
@@ -15,7 +16,7 @@
       "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyCU05INFVjsx_viNZgEmI3hK3M1MCjKUZw"
+          "current_key": "AIzaSyBKGsf3MH5o-6AmdGaBe-wVH0j8t0gZFRk"
         }
       ],
       "services": {

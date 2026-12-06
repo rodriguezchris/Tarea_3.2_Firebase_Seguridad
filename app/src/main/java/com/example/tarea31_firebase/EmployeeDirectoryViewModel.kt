@@ -5,11 +5,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.crashlytics.FirebaseCrashlytics
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.DatabaseException
 import com.google.firebase.database.DatabaseReference
-import com.google.firebase.database.FirebaseDatabase
 import com.google.firebase.database.ValueEventListener
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -38,7 +39,7 @@ internal class EmployeeDirectoryViewModel : ViewModel() {
         private set
 
     private val database = try {
-        FirebaseDatabase.getInstance("https://tarea-3-1-firebase-rtdatabase-default-rtdb.firebaseio.com/")
+        employeeDatabase()
     } catch (_: DatabaseException) {
         null
     } catch (_: IllegalStateException) {
@@ -46,19 +47,48 @@ internal class EmployeeDirectoryViewModel : ViewModel() {
     }
     private val employeeRef = database?.getReference("empleados")
     private val connectionRef = database?.getReference(".info/connected")
+    private var sessionUid: String? = null
+    private var generation = 0
+    private var employeesListener: ValueEventListener? = null
 
-    private val employeesListener = object : ValueEventListener {
-        override fun onDataChange(snapshot: DataSnapshot) {
-            employees = snapshot.children.mapNotNull { it.toEmployee() }
-                .sortedBy { it.fullName.searchable() }
-            readError = null
-            hasLoaded = true
+    private fun attachEmployees() {
+        val uid = sessionUid ?: return
+        val ref = employeeRef ?: return
+        val currentGeneration = generation
+        employeesListener?.let { ref.removeEventListener(it) }
+        val listener = object : ValueEventListener {
+            private fun active() = generation == currentGeneration &&
+                sessionUid == uid && FirebaseAuth.getInstance().currentUser?.uid == uid
+            override fun onDataChange(snapshot: DataSnapshot) {
+                if (!active()) return
+                employees = snapshot.children.mapNotNull { it.toEmployee() }
+                    .sortedBy { it.fullName.searchable() }
+                readError = null
+                hasLoaded = true
+            }
+            override fun onCancelled(error: DatabaseError) {
+                if (!active()) return
+                if (error.code == DatabaseError.PERMISSION_DENIED) employees = emptyList()
+                readError = error.messageForUser("No se pudo cargar el directorio.")
+            }
         }
+        employeesListener = listener
+        ref.addValueEventListener(listener)
+    }
 
-        override fun onCancelled(error: DatabaseError) {
-            if (error.code == DatabaseError.PERMISSION_DENIED) employees = emptyList()
-            readError = error.messageForUser("No se pudo cargar el directorio.")
-        }
+    fun setSession(uid: String?) {
+        if (sessionUid == uid) return
+        generation++
+        employeesListener?.let { employeeRef?.removeEventListener(it) }
+        employeesListener = null
+        sessionUid = uid
+        employees = emptyList()
+        hasLoaded = false
+        readError = if (database == null) "Revisa la configuración de Realtime Database." else null
+        editor = null
+        writing = false
+        message = null
+        if (uid != null) attachEmployees()
     }
 
     private val connectionListener = object : ValueEventListener {
@@ -69,7 +99,6 @@ internal class EmployeeDirectoryViewModel : ViewModel() {
                 connection = ConnectionStatus.OFFLINE
             }
         }
-
         override fun onCancelled(error: DatabaseError) {
             connection = ConnectionStatus.OFFLINE
         }
@@ -81,7 +110,6 @@ internal class EmployeeDirectoryViewModel : ViewModel() {
             readError = "Revisa la configuración de Realtime Database en google-services.json."
         } else {
             connectionRef?.addValueEventListener(connectionListener)
-            employeeRef?.addValueEventListener(employeesListener)
             viewModelScope.launch {
                 delay(4_000)
                 if (connection == ConnectionStatus.CONNECTING) connection = ConnectionStatus.OFFLINE
@@ -90,19 +118,16 @@ internal class EmployeeDirectoryViewModel : ViewModel() {
     }
 
     fun retryRead() {
-        val ref = employeeRef ?: return
+        if (sessionUid == null) return
         readError = null
-        ref.removeEventListener(employeesListener)
-        ref.addValueEventListener(employeesListener)
+        attachEmployees()
     }
 
     fun openEditor(employee: Employee = Employee()) {
-        if (!writing) editor = EditorState(employee)
+        if (!writing && sessionUid != null) editor = EditorState(employee)
     }
 
-    fun closeEditor() {
-        editor = null
-    }
+    fun closeEditor() { editor = null }
 
     fun edit(field: EmployeeField, text: String) {
         val state = editor ?: return
@@ -118,6 +143,7 @@ internal class EmployeeDirectoryViewModel : ViewModel() {
     fun save() {
         val state = editor ?: return
         if (writing) return
+        val uid = sessionUid ?: return
         val employee = state.employee
         val errors = EmployeeField.entries.mapNotNull { field ->
             field.error(employee[field])?.let { field to it }
@@ -133,15 +159,14 @@ internal class EmployeeDirectoryViewModel : ViewModel() {
             message = "Este empleado ya no está en el directorio."
             return
         }
-
         if (creating) {
             val child = ref.push()
-            val values = employee.copy(id = requireNotNull(child.key)).toDatabaseValues()
+            val values = employee.copy(id = requireNotNull(child.key), uid = uid).toDatabaseValues()
             child.setValue(values, writeResult("Empleado registrado.", "No se pudo registrar al empleado."))
         } else {
-            val values = employee.toDatabaseValues()
+            // No se reasigna el uid al editar. Firebase verifica al dueño en el servidor.
             ref.child(employee.id).updateChildren(
-                values,
+                employee.toDatabaseValues(),
                 writeResult("Cambios guardados.", "No se pudieron guardar los cambios."),
             )
         }
@@ -154,11 +179,13 @@ internal class EmployeeDirectoryViewModel : ViewModel() {
         ref.child(id).removeValue(writeResult("Empleado eliminado.", "No se pudo eliminar al empleado."))
     }
 
-    fun clearMessage(shown: String) {
-        if (message == shown) message = null
-    }
+    fun clearMessage(shown: String) { if (message == shown) message = null }
 
     private fun writableReference(): DatabaseReference? {
+        if (sessionUid == null || FirebaseAuth.getInstance().currentUser?.uid != sessionUid) {
+            message = "Debes iniciar sesión."
+            return null
+        }
         if (connection == ConnectionStatus.ONLINE) return employeeRef
         message = when (connection) {
             ConnectionStatus.UNAVAILABLE -> "Configura Realtime Database para guardar cambios."
@@ -170,22 +197,26 @@ internal class EmployeeDirectoryViewModel : ViewModel() {
 
     private fun writeResult(success: String, failure: String): DatabaseReference.CompletionListener {
         writing = true
+        val currentGeneration = generation
         return DatabaseReference.CompletionListener { error, _ ->
-            writing = false
-            if (error == null) closeEditor()
-            message = error?.messageForUser(failure) ?: success
+            if (generation == currentGeneration) {
+                writing = false
+                if (error == null) closeEditor()
+                else FirebaseCrashlytics.getInstance().log("Operación CRUD rechazada; código ${error.code}")
+                message = error?.messageForUser(failure) ?: success
+            }
         }
     }
 
     override fun onCleared() {
-        employeeRef?.removeEventListener(employeesListener)
+        employeesListener?.let { employeeRef?.removeEventListener(it) }
         connectionRef?.removeEventListener(connectionListener)
         super.onCleared()
     }
 }
 
 private fun DatabaseError.messageForUser(fallback: String): String = when (code) {
-    DatabaseError.PERMISSION_DENIED -> "Firebase denegó el acceso. Revisa las reglas del directorio."
+    DatabaseError.PERMISSION_DENIED -> "Firebase denegó el acceso. Solo el dueño puede modificar o eliminar el registro."
     DatabaseError.DISCONNECTED, DatabaseError.NETWORK_ERROR, DatabaseError.UNAVAILABLE ->
         "Sin conexión con Firebase. Comprueba tu conexión e inténtalo de nuevo."
     else -> fallback

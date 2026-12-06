@@ -24,12 +24,13 @@ internal enum class EmployeeField(val key: String, val label: String) {
         if (text.isEmpty()) return "Este campo es obligatorio."
 
         return when (this) {
-            EMAIL -> if (Patterns.EMAIL_ADDRESS.matcher(text).matches()) null
+            NAME -> if (text.length <= 60) null else "Máximo 60 caracteres."
+            EMAIL -> if (Patterns.EMAIL_ADDRESS.matcher(text).matches() && emailFormat.matches(text)) null
                 else "Escribe un correo válido."
             PHONE -> if (phoneFormat.matches(text) && text.count { it.isDigit() } in 7..15) null
                 else "Escribe un teléfono de 7 a 15 dígitos."
-            SALARY -> if (salaryFormat.matches(text) && text.salaryAmount() != null) null
-                else "Escribe un monto válido con hasta dos decimales."
+            SALARY -> if (salaryFormat.matches(text) && (text.salaryAmount() ?: 0.0) > 0) null
+                else "Escribe un monto mayor que cero con hasta dos decimales."
             START_DATE -> if (parseStartDate(text) != null) null
                 else "Usa una fecha válida en formato DD/MM/AAAA."
             else -> null
@@ -37,6 +38,7 @@ internal enum class EmployeeField(val key: String, val label: String) {
     }
 }
 
+private val emailFormat = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
 private val phoneFormat = Regex("\\+?[0-9(). -]+")
 private val salaryFormat = Regex("[0-9]+([.,][0-9]{1,2})?")
 private val accentMarks = Regex("\\p{M}+")
@@ -47,6 +49,7 @@ private val displayDate = Regex("[0-9]{2}/[0-9]{2}/[0-9]{4}")
 internal data class Employee(
     val id: String = "",
     val fields: Map<EmployeeField, String> = emptyMap(),
+    val uid: String = "",
 ) {
     operator fun get(field: EmployeeField): String = fields[field].orEmpty()
 
@@ -64,6 +67,7 @@ internal data class Employee(
 
     fun toDatabaseValues(): Map<String, Any> = buildMap {
         put("id", id)
+        put("uid", uid)
         for (field in EmployeeField.entries) {
             val text = this@Employee[field].trim()
             put(
@@ -97,6 +101,7 @@ internal fun DataSnapshot.toEmployee(): Employee? {
                 text
             }
         },
+        child("uid").value as? String ?: "",
     )
 }
 
